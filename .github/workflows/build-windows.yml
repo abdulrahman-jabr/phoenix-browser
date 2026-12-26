@@ -26,9 +26,10 @@ jobs:
   windows-build:
     name: Build Windows x86_64
     # Pin 24.04 (noble): ubuntu-latest moved to 26.04 (resolute) in
-    # Nov 2026, and ppa:savoury1/backports (used below, as upstream
-    # Zen does on its ubuntu-2404 runners) publishes no resolute
-    # packages, so apt-get update fails with exit 100 there.
+    # Nov 2026. Build #6 follows the publicly proven Zen Browser
+    # Lite recipe on a standard public-repo ubuntu-24.04 runner
+    # (4 vCPU/16GB): no PPA (all packages are in noble), LTO off,
+    # Rust via dtolnay/rust-toolchain, mach bootstrap directly.
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     env:
@@ -39,6 +40,8 @@ jobs:
       SURFER_PLATFORM: win32
       ZEN_CROSS_COMPILING: "1"
       ZEN_GA_DISABLE_PGO: "1"
+      ZEN_DISABLE_LTO: "1"
+      MOZ_MAKE_FLAGS: "-j4"
       ZEN_RELEASE: "1"
       DEBIAN_FRONTEND: noninteractive
     steps:
@@ -126,13 +129,26 @@ jobs:
           git config --global user.name "github-actions[bot]"
           git config --global user.email "github-actions[bot]@users.noreply.github.com"
 
+      # One apt install, Zen Browser Lite's exact package list for
+      # ubuntu-24.04: every package is in noble, so no PPA (the
+      # savoury1 PPA is what killed build #3 on ubuntu-latest).
       - name: Install dependencies
         id: step_install_dependencies
         run: |
           echo 'APT::Get::Assume-Yes "true";' | sudo tee /etc/apt/apt.conf.d/90phoenix-assume-yes
           npm ci
           sudo apt-get -o Acquire::Retries=3 update
-          sudo apt-get install -y python3 python3-pip dos2unix yasm nasm build-essential libgtk2.0-dev libpython3-dev m4 uuid libasound2-dev libcurl4-openssl-dev libdbus-1-dev libdrm-dev libdbus-glib-1-dev libgtk-3-dev libpulse-dev libx11-xcb-dev libxt-dev xvfb lld llvm --fix-missing
+          sudo apt-get -o Acquire::Retries=3 install -y \
+            python3 python3-pip python3-requests python3-toml \
+            autoconf autoconf2.13 automake bison build-essential \
+            cabextract curl cmake flex gawk gcc-multilib git gnupg jq \
+            libbz2-dev libexpat1-dev libffi-dev libncursesw5-dev \
+            libsqlite3-dev libssl-dev libtool libucl-dev libxml2-dev \
+            msitools ninja-build p7zip-full pkg-config procps scons \
+            subversion tar unzip uuid uuid-dev wget zip zlib1g-dev zstd \
+            aria2 dos2unix yasm nasm libgtk-3-dev libasound2-dev \
+            libcurl4-openssl-dev libdbus-1-dev libdbus-glib-1-dev \
+            libdrm-dev libpulse-dev libx11-xcb-dev libxt-dev xvfb lld llvm
 
       - name: Load Surfer CI setup
         id: step_load_surfer_ci_setup
@@ -147,20 +163,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/win-cross
-          # v2: build #3 may have cached a partial ~/win-cross
-          # under v1 before failing; never restore that.
-          key: win-cross-v2
-
-      # apt packages install unconditionally: a cache hit restores
-      # ~/win-cross only, not system packages Wine/packaging need.
-      - name: Install cross toolchain packages
-        id: step_install_cross_toolchain_packages
-        run: |
-          set -x
-          sudo apt-get -o Acquire::Retries=3 install -y python3-launchpadlib
-          sudo add-apt-repository -y ppa:savoury1/backports
-          sudo apt-get -o Acquire::Retries=3 update
-          sudo apt-get -o Acquire::Retries=3 install -y python3-pip autoconf autoconf2.13 automake bison build-essential cabextract curl cmake flex gawk gcc-multilib git gnupg jq libbz2-dev libexpat1-dev libffi-dev libncursesw5-dev libsqlite3-dev libssl-dev libtool libucl-dev libxml2-dev msitools ninja-build openssh-client p7zip-full pkg-config procps python3-requests python3-toml scons subversion tar unzip uuid uuid-dev wget zip zlib1g-dev aria2
+          key: win-cross-${{ hashFiles('engine/build/vs/vs2026.yaml') }}
 
       - name: Setup Windows cross toolchain
         id: step_setup_windows_cross_toolchain
@@ -174,44 +177,52 @@ jobs:
           rm wine.tar.zst
           ./mach python --virtualenv build taskcluster/scripts/misc/get_vs.py build/vs/vs2026.yaml ~/win-cross/vs2026
 
-      # Rust before Import: `npm run import` runs cargo (ffprefs),
-      # so Cargo must exist before that step, not after Bootstrap.
-      # Split into small steps (build #4 failed somewhere inside the
-      # old combined step, and the finish issue only named the step):
-      # each sub-step now reports its own outcome. CARGO_HOME and
-      # RUSTUP_HOME are pinned under $HOME explicitly: the GitHub
-      # ubuntu-24.04 image preinstalls Rust under /etc/skel, and any
-      # inherited CARGO_HOME/RUSTUP_HOME pointing there is not
-      # writable by the runner user, unlike Blacksmith (Zen upstream)
-      # where this step was copied from.
+      # Rust before Import (npm run import runs cargo for ffprefs),
+      # via dtolnay/rust-toolchain like Zen Browser Lite, pinned to
+      # the channel in rust-toolchain.toml.
       - name: Install Rust toolchain
         id: step_install_rust_toolchain
-        run: |
-          set -x
-          export CARGO_HOME="$HOME/.cargo"
-          export RUSTUP_HOME="$HOME/.rustup"
-          echo "CARGO_HOME=$CARGO_HOME" >> "$GITHUB_ENV"
-          echo "RUSTUP_HOME=$RUSTUP_HOME" >> "$GITHUB_ENV"
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain "$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)"
-          source "$HOME/.cargo/env"
-          rustc --version
-          cargo --version
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.95.0"
 
       - name: Add Windows Rust target
         id: step_add_windows_rust_target
         run: |
           set -x
-          source "$HOME/.cargo/env"
           rustup target add x86_64-pc-windows-msvc
           rustup target list --installed
+          rustc --version
+          cargo --version
+
+      - name: Fetch site search dump
+        id: step_fetch_site_search_dump
+        run: sh scripts/fetch-site-search-dump.sh
+
+      - name: Import Phoenix patches and prefs
+        id: step_import_phoenix_patches_and_prefs
+        run: npm run import -- --verbose
+
+      - name: Bootstrap
+        id: step_bootstrap
+        run: |
+          set -x
+          chmod -R +x ~/win-cross/vs2026 || true
+          cd engine
+          python3 ./mach --no-interactive bootstrap --application-choice=browser --no-system-changes
+          cd ..
+          LIBDIR=$(echo ~/.mozbuild/clang/lib/clang/*/lib/windows)
+          if [ ! -d "$LIBDIR" ]; then echo "clang windows lib dir not found: $LIBDIR"; ls -la ~/.mozbuild/clang/lib/clang/ || true; exit 1; fi
+          echo "export LIB=\"$LIBDIR\"" >> configs/common/mozconfig
 
       # The windows crate is fetched directly from static.crates.io
       # instead of compiling the old cargo-download 0.1.2 helper
       # (with its tinyvec pin) just to unpack the same .crate file:
       # a .crate is a gzipped tar whose top folder is
       # windows-<version>, exactly what `cargo download -x` produced
-      # in engine/ for MOZ_WINDOWS_RS_DIR.
+      # in engine/ for MOZ_WINDOWS_RS_DIR. Placed after Bootstrap
+      # like upstream Zen; MOZ_WINDOWS_RS_DIR is only consumed at
+      # mach configure inside the build, so before Build suffices.
       - name: Download windows crate for MOZ_WINDOWS_RS_DIR
         id: step_download_windows_crate
         run: |
@@ -224,36 +235,42 @@ jobs:
           echo "export MOZ_WINDOWS_RS_DIR=$(pwd)/engine/windows-$WINDOWS_RS_VERSION" >> configs/common/mozconfig
           tail -3 configs/common/mozconfig
 
-      - name: Fetch site search dump
-        id: step_fetch_site_search_dump
-        run: sh scripts/fetch-site-search-dump.sh
-
-      - name: Import Phoenix patches and prefs
-        id: step_import_phoenix_patches_and_prefs
-        run: |
-          . "$HOME/.cargo/env" || true
-          npm run import -- --verbose
-
-      - name: Bootstrap
-        id: step_bootstrap
-        run: |
-          set -x
-          chmod -R +x ~/win-cross/vs2026 || true
-          npm run bootstrap
-          LIBDIR=$(echo ~/.mozbuild/clang/lib/clang/*/lib/windows)
-          if [ ! -d "$LIBDIR" ]; then echo "clang windows lib dir not found: $LIBDIR"; ls -la ~/.mozbuild/clang/lib/clang/ || true; exit 1; fi
-          echo "export LIB=\"$LIBDIR\"" >> configs/common/mozconfig
-
+      # Shallow-fetch only the pinned firefox-l10n commit instead of
+      # the script's full clone (~1.6GB, ~34 min locally): patch the
+      # clone line at runtime, everything else in the script is
+      # unchanged. Fetch-by-SHA verified accepted by GitHub.
       - name: Build language packs
         id: step_build_language_packs
-        run: sh scripts/download-language-packs.sh
+        run: |
+          set -x
+          python3 - <<'PYEOF'
+          import pathlib
+          p = pathlib.Path("scripts/download-language-packs.sh")
+          s = p.read_text()
+          old = "git clone https://github.com/mozilla-l10n/firefox-l10n"
+          new = ("mkdir firefox-l10n && git -C firefox-l10n init -q && "
+                 "git -C firefox-l10n remote add origin https://github.com/mozilla-l10n/firefox-l10n && "
+                 "(git -C firefox-l10n fetch --depth 1 origin $LAST_FIREFOX_L10N_COMMIT || "
+                 "git -C firefox-l10n fetch --depth 1 origin $LAST_FIREFOX_L10N_COMMIT) && "
+                 "git -C firefox-l10n checkout -q FETCH_HEAD")
+          assert old in s
+          p.write_text(s.replace(old, new, 1))
+          PYEOF
+          grep -n "fetch --depth 1" scripts/download-language-packs.sh
+          sh scripts/download-language-packs.sh
 
       - name: Build Phoenix
         id: step_build_phoenix
         run: |
           set -x
           dos2unix configs/windows/mozconfig
-          bash scripts/release-build.sh
+          grep -n "MOZ_WINDOWS_RS_DIR" configs/common/mozconfig
+          grep -n "export LIB=" configs/common/mozconfig
+          grep -n "ZEN_DISABLE_LTO" configs/common/mozconfig || true
+          echo "ZEN_DISABLE_LTO=$ZEN_DISABLE_LTO"
+          bash ./scripts/mar_sign.sh -i
+          ulimit -n 4096
+          npm run build
 
       - name: Package installer and portable zip
         id: step_package_installer_and_portable_zip
@@ -262,11 +279,17 @@ jobs:
           npm run package
           ls -la ./dist || echo "no ./dist directory"
           mkdir -p out
-          INSTALLER=$(find ./dist -maxdepth 3 -name "*.installer.exe" 2>/dev/null | head -1)
-          if [ -z "$INSTALLER" ]; then INSTALLER=$(find . -maxdepth 4 -name "*.installer.exe" -not -path "./engine/*" 2>/dev/null | head -1); fi
-          if [ -n "$INSTALLER" ]; then cp "$INSTALLER" out/Phoenix-Setup.exe; else echo "No installer.exe produced"; find ./dist -maxdepth 2 -type f; exit 1; fi
-          PORTABLE=$(find ./dist -maxdepth 3 -name "*.win64.zip" 2>/dev/null | head -1)
-          if [ -n "$PORTABLE" ]; then cp "$PORTABLE" out/Phoenix-portable-win64.zip; fi
+          # surfer package copies mach outputs to ./dist as-is and
+          # renames the installer to <binaryName>.installer.exe; the
+          # portable zip keeps Mozilla's name
+          # <binaryName>-<displayVersion>.en-US.win64.zip
+          # (phoenix-0.1.en-US.win64.zip), as upstream Zen expects.
+          INSTALLER="./dist/phoenix.installer.exe"
+          if [ ! -f "$INSTALLER" ]; then INSTALLER=$(find ./dist -maxdepth 3 -name "*.installer.exe" 2>/dev/null | head -1); fi
+          if [ -n "$INSTALLER" ] && [ -f "$INSTALLER" ]; then cp "$INSTALLER" out/Phoenix-Setup.exe; else echo "No installer.exe produced"; find ./dist -maxdepth 2 -type f; exit 1; fi
+          PORTABLE="./dist/phoenix-$(npm run --silent surfer -- get version | xargs).en-US.win64.zip"
+          if [ ! -f "$PORTABLE" ]; then echo "No portable zip produced: $PORTABLE"; ls -la ./dist; exit 1; fi
+          cp "$PORTABLE" out/Phoenix-portable-win64.zip
           ls -la out
 
       - name: Upload Phoenix Windows build
