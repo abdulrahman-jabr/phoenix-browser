@@ -1,0 +1,57 @@
+{
+  "name": "Phoenix Browser",
+  "vendor": "Avrgy",
+  "appId": "phoenix",
+  "binaryName": "phoenix",
+  "version": {
+    "product": "firefox",
+    "version": "162.0.2",
+    "candidate": "162.0.2",
+    "candidateBuild": 1
+  },
+  "buildOptions": {
+    "generateBranding": true
+  },
+  "addons": {},
+  "brands": {
+    "release": {
+      "backgroundColor": "#FFFFFF",
+      "brandShorterName": "Phoenix",
+      "brandShortName": "Phoenix",
+      "brandFullName": "Phoenix Browser",
+      "release": {
+        "displayVersion": "0.1",
+        "github": {
+          "repo": "phoenix-browser/phoenix"
+        },
+        "archives": {
+          "windows": "windows.mar",
+          "macos-aarch64": "macos-aarch64.mar",
+          "linux": "linux.mar",
+          "macos-x64": "macos-x64.mar",
+          "windows-arm64": "windows-arm64.mar",
+          "linux-aarch64": "linux-aarch64.mar"
+        }
+      }
+    },
+    "twilight": {
+      "backgroundColor": "#FFFFFF",
+      "brandShorterName": "Phoenix",
+      "brandShortName": "Phoenix Dev",
+      "brandFullName": "Phoenix Dev",
+      "release": {
+        "displayVersion": "0.1t",
+        "github": {
+          "repo": "phoenix-browser/phoenix"
+        }
+      }
+    }
+  },
+  "license": {
+    "ignoredFiles": [
+      ".*\\.json"
+    ],
+    "licenseType": "MPL-2.0"
+  },
+  "updateHostname": "updates.phoenix.invalid"
+}

@@ -1,0 +1,44 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at http://mozilla.org/MPL/2.0/.
+
+# Phoenix: no background services eating RAM. Telemetry, AI chat,
+# sponsored content and Mozilla promos are already disabled by the
+# inherited privatefox/firefox prefs; these cover the rest.
+
+- name: extensions.pocket.enabled
+  value: false
+
+- name: browser.newtabpage.activity-stream.showSponsored
+  value: false
+
+- name: browser.newtabpage.activity-stream.showSponsoredTopSites
+  value: false
+
+- name: browser.newtabpage.activity-stream.feeds.topsites
+  value: false
+
+- name: browser.shopping.experience2023.enabled
+  value: false
+
+- name: browser.shopping.experience2023.ads.enabled
+  value: false
+
+- name: browser.search.suggest.enabled
+  value: true
+
+- name: browser.urlbar.suggest.quicksuggest.sponsored
+  value: false
+
+- name: browser.translations.automaticallyPopup
+  value: false
+
+- name: media.autoplay.default
+  value: 1
+
+# Manual updates for v0.1 (no Phoenix update server yet).
+- name: app.update.auto
+  value: false
+
+- name: zen.updates.show-update-notification
+  value: false
