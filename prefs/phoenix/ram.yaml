@@ -1,0 +1,92 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at http://mozilla.org/MPL/2.0/.
+
+# Phoenix RAM-first defaults.
+# Honest note: Firefox's native tab unloader is triggered by memory
+# pressure, not by a pure timer. min_inactive_duration is the minimum
+# idle time before a tab becomes eligible (2 minutes here), and the
+# low-commit thresholds below make the unloader engage earlier than
+# stock Firefox. Pinned, audible, PiP and camera/mic tabs are protected
+# by the platform unloader scoring.
+
+- name: browser.tabs.unloadOnLowMemory
+  value: true
+
+- name: browser.tabs.min_inactive_duration_before_unload
+  value: 120000
+
+- name: browser.low_commit_space_threshold_mb
+  value: 2048
+
+- name: browser.low_commit_space_threshold_percent
+  value: 20
+
+- name: browser.tabs.fadeOutUnloadedTabs
+  value: true
+
+# Cap content processes. Trade-off: fewer processes = less RAM,
+# slightly less isolation granularity / responsiveness with many
+# heavy tabs. Fission site isolation stays ON.
+- name: dom.ipc.processCount
+  value: 4
+
+- name: dom.ipc.processCount.webIsolated
+  value: 1
+
+- name: dom.ipc.processPrelaunch.fission.number
+  value: 1
+
+# Lazy session restore: tabs load only when selected.
+- name: browser.sessionstore.restore_on_demand
+  value: true
+
+- name: browser.sessionstore.restore_pinned_tabs_on_demand
+  value: true
+
+- name: browser.sessionstore.max_tabs_undo
+  value: 5
+
+# No prefetch / speculative work for pages never opened.
+- name: network.prefetch-next
+  value: false
+
+- name: network.predictor.enabled
+  value: false
+
+- name: network.predictor.enable-prefetch
+  value: false
+
+- name: network.dns.disablePrefetch
+  value: true
+
+- name: network.http.speculative-parallel-limit
+  value: 0
+
+- name: browser.urlbar.speculativeConnect.enabled
+  value: false
+
+- name: browser.places.speculativeConnect.enabled
+  value: false
+
+# Cap in-memory caches (values in KB).
+- name: browser.cache.memory.capacity
+  value: 65536
+
+- name: browser.cache.memory.max_entry_size
+  value: 4096
+
+- name: media.cache_size
+  value: 65536
+
+- name: media.memory_cache_max_size
+  value: 32768
+
+- name: image.mem.max_decoded_image_kb
+  value: 65536
+
+# Strict tracking protection by default: fewer trackers/ads scripts
+# running in pages = less RAM and CPU. Can be relaxed per-site from
+# the shield icon if a site breaks.
+- name: browser.contentblocking.category
+  value: "strict"
