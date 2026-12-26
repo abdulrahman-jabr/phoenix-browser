@@ -34,6 +34,14 @@ jobs:
     # tail of every sensitive step's log in the finish issue.
     # (4 vCPU/16GB): no PPA (all packages are in noble), LTO off,
     # Rust via dtolnay/rust-toolchain, mach bootstrap directly.
+    # Build #8 (radical hardening after external critique + the
+    # build #7 invalid-workflow lesson): every action pinned to a
+    # full commit SHA, full step logs uploaded as an artifact
+    # (if: always(), tokens redacted first), df/free snapshots
+    # before heavy steps and at job end, open-files limit raised
+    # from the inherited 4096, PHOENIX_LOG_DIR is a plain /tmp
+    # path (runner context is unavailable in job env), and the
+    # file is verified with actionlint before delivery.
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     env:
@@ -48,7 +56,7 @@ jobs:
       MOZ_MAKE_FLAGS: "-j4"
       ZEN_RELEASE: "1"
       DEBIAN_FRONTEND: noninteractive
-      PHOENIX_LOG_DIR: ${{ runner.temp }}/phoenix-logs
+      PHOENIX_LOG_DIR: /tmp/phoenix-logs
     steps:
       - name: Report build start (issue)
         id: step_report_build_start_issue
@@ -65,13 +73,13 @@ jobs:
 
       - name: Free disk space
         id: step_free_disk_space
-        uses: jlumbroso/free-disk-space@main
+        uses: jlumbroso/free-disk-space@cf1e78c50ca91e757bab3edc229027eebfc07871 # main HEAD pinned 2026-12-27
         with:
           tool-cache: false
 
       - name: Checkout
         id: step_checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           submodules: recursive
 
@@ -109,20 +117,20 @@ jobs:
 
       - name: Setup Node.js
         id: step_setup_node_js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version-file: ".nvmrc"
           cache: npm
 
       - name: Run sccache-cache
         id: step_run_sccache_cache
-        uses: mozilla-actions/sccache-action@main
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # main HEAD pinned 2026-12-27
         with:
           disable_annotations: true
 
       - name: Expose actions cache variables
         id: step_expose_actions_cache_variables
-        uses: actions/github-script@v6
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0 (v6 too old per actionlint)
         with:
           script: |
             core.exportVariable('ACTIONS_CACHE_URL', process.env['ACTIONS_CACHE_URL'])
@@ -175,7 +183,7 @@ jobs:
 
       - name: Cache win-cross toolchain
         id: cache-win-cross
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/win-cross
           key: win-cross-${{ hashFiles('engine/build/vs/vs2026.yaml') }}
@@ -201,7 +209,7 @@ jobs:
       # the channel in rust-toolchain.toml.
       - name: Install Rust toolchain
         id: step_install_rust_toolchain
-        uses: dtolnay/rust-toolchain@master
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master HEAD pinned 2026-12-27
         with:
           toolchain: "1.95.0"
 
@@ -265,6 +273,7 @@ jobs:
             rustc --version
             chmod -R +x ~/win-cross/vs2026 || true
             cd engine
+            df -h . ~ /tmp; free -h
             python3 ./mach --no-interactive bootstrap --application-choice=browser --no-system-changes
             cd ..
             LIBDIR=$(echo ~/.mozbuild/clang/lib/clang/*/lib/windows)
@@ -336,8 +345,10 @@ jobs:
             grep -n "export LIB=" configs/common/mozconfig
             grep -n "ZEN_DISABLE_LTO" configs/common/mozconfig || true
             echo "ZEN_DISABLE_LTO=$ZEN_DISABLE_LTO"
+            df -h . ~ /tmp; free -h
             bash ./scripts/mar_sign.sh -i
-            ulimit -n 4096
+            ulimit -n 65536 2>/dev/null || ulimit -n "$(ulimit -Hn)" 2>/dev/null || true
+            echo "open-files limit: soft=$(ulimit -n) hard=$(ulimit -Hn)"
             npm run build
           } 2>&1 | tee "$PHOENIX_LOG_DIR/build.log"
 
@@ -348,6 +359,7 @@ jobs:
           set -o pipefail
           {
             set -x
+            df -h . ~ /tmp; free -h
             npm run package
             ls -la ./dist || echo "no ./dist directory"
             mkdir -p out
@@ -367,7 +379,7 @@ jobs:
 
       - name: Upload Phoenix Windows build
         id: step_upload_phoenix_windows_build
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: phoenix-windows-x64
           retention-days: 14
@@ -399,6 +411,36 @@ jobs:
 
           Run: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}"
           fi
+
+      # Full logs as an artifact (not just 60-line tails in the
+      # issue): this ends the guessing about which line broke.
+      # Snapshot disk/memory even on failure, redact any token
+      # shaped strings in place, then upload the whole log dir.
+      - name: Disk and memory snapshot (end)
+        id: step_disk_memory_snapshot_end
+        if: always()
+        run: |
+          mkdir -p "$PHOENIX_LOG_DIR"
+          { echo "=== df -h ==="; df -h; echo "=== free -h ==="; free -h; echo "=== du (top dirs) ==="; du -sh engine ~/win-cross ~/.mozbuild firefox-l10n out dist 2>/dev/null || true; } 2>&1 | tee "$PHOENIX_LOG_DIR/disk-memory-end.log"
+
+      - name: Redact tokens from logs
+        id: step_redact_tokens_from_logs
+        if: always()
+        run: |
+          if [ -d "$PHOENIX_LOG_DIR" ]; then
+            find "$PHOENIX_LOG_DIR" -type f -name '*.log' -exec sed -i -E 's/gh[pousr]_[A-Za-z0-9_]+/[REDACTED]/g; s/(ACTIONS_RUNTIME_TOKEN|GH_TOKEN)=[^[:space:]]+/\1=[REDACTED]/g' {} +
+            ls -la "$PHOENIX_LOG_DIR"
+          fi
+
+      - name: Upload full build logs
+        id: step_upload_full_build_logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: phoenix-build-logs-${{ github.run_number }}
+          path: /tmp/phoenix-logs/
+          if-no-files-found: ignore
+          retention-days: 14
 
       - name: Report build finish (issue)
         id: step_report_build_finish_issue
