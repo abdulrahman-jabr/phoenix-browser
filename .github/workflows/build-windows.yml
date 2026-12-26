@@ -25,7 +25,11 @@ on:
 jobs:
   windows-build:
     name: Build Windows x86_64
-    runs-on: ubuntu-latest
+    # Pin 24.04 (noble): ubuntu-latest moved to 26.04 (resolute) in
+    # Nov 2026, and ppa:savoury1/backports (used below, as upstream
+    # Zen does on its ubuntu-2404 runners) publishes no resolute
+    # packages, so apt-get update fails with exit 100 there.
+    runs-on: ubuntu-24.04
     timeout-minutes: 350
     env:
       SCCACHE_GHA_ENABLED: "true"
@@ -143,7 +147,20 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/win-cross
-          key: win-cross-v1
+          # v2: build #3 may have cached a partial ~/win-cross
+          # under v1 before failing; never restore that.
+          key: win-cross-v2
+
+      # apt packages install unconditionally: a cache hit restores
+      # ~/win-cross only, not system packages Wine/packaging need.
+      - name: Install cross toolchain packages
+        id: step_install_cross_toolchain_packages
+        run: |
+          set -x
+          sudo apt-get -o Acquire::Retries=3 install -y python3-launchpadlib
+          sudo add-apt-repository -y ppa:savoury1/backports
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y python3-pip autoconf autoconf2.13 automake bison build-essential cabextract curl cmake flex gawk gcc-multilib git gnupg jq libbz2-dev libexpat1-dev libffi-dev libncursesw5-dev libsqlite3-dev libssl-dev libtool libucl-dev libxml2-dev msitools ninja-build openssh-client p7zip-full pkg-config procps python3-requests python3-toml scons subversion tar unzip uuid uuid-dev wget zip zlib1g-dev aria2
 
       - name: Setup Windows cross toolchain
         id: step_setup_windows_cross_toolchain
@@ -152,14 +169,26 @@ jobs:
           set -x
           mkdir -p ~/win-cross
           cd engine/
-          sudo apt-get -o Acquire::Retries=3 install -y python3-launchpadlib
-          sudo add-apt-repository -y ppa:savoury1/backports
-          sudo apt-get -o Acquire::Retries=3 update
-          sudo apt-get -o Acquire::Retries=3 install -y python3-pip autoconf autoconf2.13 automake bison build-essential cabextract curl cmake flex gawk gcc-multilib git gnupg jq libbz2-dev libexpat1-dev libffi-dev libncursesw5-dev libsqlite3-dev libssl-dev libtool libucl-dev libxml2-dev msitools ninja-build openssh-client p7zip-full pkg-config procps python3-requests python3-toml scons subversion tar unzip uuid uuid-dev wget zip zlib1g-dev aria2
           aria2c "https://firefox-ci-tc.services.mozilla.com/api/index/v1/task/gecko.cache.level-3.toolchains.v3.linux64-wine.latest/artifacts/public/build/wine.tar.zst" -o wine.tar.zst
           tar --zstd -xf wine.tar.zst -C ~/win-cross
           rm wine.tar.zst
           ./mach python --virtualenv build taskcluster/scripts/misc/get_vs.py build/vs/vs2026.yaml ~/win-cross/vs2026
+
+      # Rust before Import: `npm run import` runs cargo (ffprefs),
+      # so Cargo must exist before that step, not after Bootstrap.
+      - name: Setup Rust for Windows target
+        id: step_setup_rust_for_windows_target
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain $(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)
+          source $HOME/.cargo/env
+          rustup target add x86_64-pc-windows-msvc
+          WINDOWS_RS_VERSION=$(cat build/windows/.windows-rs-version)
+          curl -fsSL "https://static.crates.io/crates/cargo-download/cargo-download-0.1.2.crate" | tar xz -C /tmp
+          (cd /tmp/cargo-download-0.1.2 && cargo generate-lockfile && cargo update tinyvec --precise 1.12.0)
+          RUSTFLAGS="--cap-lints=allow" cargo install --path /tmp/cargo-download-0.1.2 --locked
+          cd engine/
+          cargo download -x windows=$WINDOWS_RS_VERSION
+          echo "export MOZ_WINDOWS_RS_DIR=$(pwd)/windows-$WINDOWS_RS_VERSION" >> ../configs/common/mozconfig
 
       - name: Fetch site search dump
         id: step_fetch_site_search_dump
@@ -177,21 +206,9 @@ jobs:
           set -x
           chmod -R +x ~/win-cross/vs2026 || true
           npm run bootstrap
-          echo "export LIB=\"$(cd ~/.mozbuild/clang/lib/clang/* && cd lib/windows && pwd)\"" >> configs/common/mozconfig
-
-      - name: Setup Rust for Windows target
-        id: step_setup_rust_for_windows_target
-        run: |
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain $(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)
-          source $HOME/.cargo/env
-          rustup target add x86_64-pc-windows-msvc
-          WINDOWS_RS_VERSION=$(cat build/windows/.windows-rs-version)
-          curl -fsSL "https://static.crates.io/crates/cargo-download/cargo-download-0.1.2.crate" | tar xz -C /tmp
-          (cd /tmp/cargo-download-0.1.2 && cargo generate-lockfile && cargo update tinyvec --precise 1.12.0)
-          RUSTFLAGS="--cap-lints=allow" cargo install --path /tmp/cargo-download-0.1.2 --locked
-          cd engine/
-          cargo download -x windows=$WINDOWS_RS_VERSION
-          echo "export MOZ_WINDOWS_RS_DIR=$(pwd)/windows-$WINDOWS_RS_VERSION" >> ../configs/common/mozconfig
+          LIBDIR=$(echo ~/.mozbuild/clang/lib/clang/*/lib/windows)
+          if [ ! -d "$LIBDIR" ]; then echo "clang windows lib dir not found: $LIBDIR"; ls -la ~/.mozbuild/clang/lib/clang/ || true; exit 1; fi
+          echo "export LIB=\"$LIBDIR\"" >> configs/common/mozconfig
 
       - name: Build language packs
         id: step_build_language_packs
@@ -209,12 +226,12 @@ jobs:
         run: |
           set -x
           npm run package
-          ls -la ./dist
+          ls -la ./dist || echo "no ./dist directory"
           mkdir -p out
-          INSTALLER=$(find ./dist -maxdepth 2 -name "*.installer.exe" | head -1)
-          if [ -z "$INSTALLER" ]; then INSTALLER=$(find ./dist -maxdepth 2 -name "*installer*.exe" | head -1); fi
+          INSTALLER=$(find ./dist -maxdepth 3 -name "*.installer.exe" 2>/dev/null | head -1)
+          if [ -z "$INSTALLER" ]; then INSTALLER=$(find . -maxdepth 4 -name "*.installer.exe" -not -path "./engine/*" 2>/dev/null | head -1); fi
           if [ -n "$INSTALLER" ]; then cp "$INSTALLER" out/Phoenix-Setup.exe; else echo "No installer.exe produced"; find ./dist -maxdepth 2 -type f; exit 1; fi
-          PORTABLE=$(find ./dist -maxdepth 2 -name "*.win64.zip" | head -1)
+          PORTABLE=$(find ./dist -maxdepth 3 -name "*.win64.zip" 2>/dev/null | head -1)
           if [ -n "$PORTABLE" ]; then cp "$PORTABLE" out/Phoenix-portable-win64.zip; fi
           ls -la out
 
