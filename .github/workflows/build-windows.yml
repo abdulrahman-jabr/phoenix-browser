@@ -176,19 +176,53 @@ jobs:
 
       # Rust before Import: `npm run import` runs cargo (ffprefs),
       # so Cargo must exist before that step, not after Bootstrap.
-      - name: Setup Rust for Windows target
-        id: step_setup_rust_for_windows_target
+      # Split into small steps (build #4 failed somewhere inside the
+      # old combined step, and the finish issue only named the step):
+      # each sub-step now reports its own outcome. CARGO_HOME and
+      # RUSTUP_HOME are pinned under $HOME explicitly: the GitHub
+      # ubuntu-24.04 image preinstalls Rust under /etc/skel, and any
+      # inherited CARGO_HOME/RUSTUP_HOME pointing there is not
+      # writable by the runner user, unlike Blacksmith (Zen upstream)
+      # where this step was copied from.
+      - name: Install Rust toolchain
+        id: step_install_rust_toolchain
         run: |
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain $(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)
-          source $HOME/.cargo/env
+          set -x
+          export CARGO_HOME="$HOME/.cargo"
+          export RUSTUP_HOME="$HOME/.rustup"
+          echo "CARGO_HOME=$CARGO_HOME" >> "$GITHUB_ENV"
+          echo "RUSTUP_HOME=$RUSTUP_HOME" >> "$GITHUB_ENV"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain "$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)"
+          source "$HOME/.cargo/env"
+          rustc --version
+          cargo --version
+
+      - name: Add Windows Rust target
+        id: step_add_windows_rust_target
+        run: |
+          set -x
+          source "$HOME/.cargo/env"
           rustup target add x86_64-pc-windows-msvc
+          rustup target list --installed
+
+      # The windows crate is fetched directly from static.crates.io
+      # instead of compiling the old cargo-download 0.1.2 helper
+      # (with its tinyvec pin) just to unpack the same .crate file:
+      # a .crate is a gzipped tar whose top folder is
+      # windows-<version>, exactly what `cargo download -x` produced
+      # in engine/ for MOZ_WINDOWS_RS_DIR.
+      - name: Download windows crate for MOZ_WINDOWS_RS_DIR
+        id: step_download_windows_crate
+        run: |
+          set -x
           WINDOWS_RS_VERSION=$(cat build/windows/.windows-rs-version)
-          curl -fsSL "https://static.crates.io/crates/cargo-download/cargo-download-0.1.2.crate" | tar xz -C /tmp
-          (cd /tmp/cargo-download-0.1.2 && cargo generate-lockfile && cargo update tinyvec --precise 1.12.0)
-          RUSTFLAGS="--cap-lints=allow" cargo install --path /tmp/cargo-download-0.1.2 --locked
-          cd engine/
-          cargo download -x windows=$WINDOWS_RS_VERSION
-          echo "export MOZ_WINDOWS_RS_DIR=$(pwd)/windows-$WINDOWS_RS_VERSION" >> ../configs/common/mozconfig
+          test -n "$WINDOWS_RS_VERSION"
+          curl -fsSL --retry 3 "https://static.crates.io/crates/windows/windows-$WINDOWS_RS_VERSION.crate" | tar xz -C engine/
+          test -f "engine/windows-$WINDOWS_RS_VERSION/Cargo.toml"
+          echo "" >> configs/common/mozconfig
+          echo "export MOZ_WINDOWS_RS_DIR=$(pwd)/engine/windows-$WINDOWS_RS_VERSION" >> configs/common/mozconfig
+          tail -3 configs/common/mozconfig
 
       - name: Fetch site search dump
         id: step_fetch_site_search_dump
