@@ -27,7 +27,11 @@ jobs:
     name: Build Windows x86_64
     # Pin 24.04 (noble): ubuntu-latest moved to 26.04 (resolute) in
     # Nov 2026. Build #6 follows the publicly proven Zen Browser
-    # Lite recipe on a standard public-repo ubuntu-24.04 runner
+    # Lite recipe on a standard public-repo ubuntu-24.04 runner.
+    # Build #7 adds, from the build #6 diagnosis (Bootstrap broke
+    # with no visible log): an explicit rustc/PATH check before
+    # Bootstrap, dos2unix on the mozconfigs like Zen Lite, and a
+    # tail of every sensitive step's log in the finish issue.
     # (4 vCPU/16GB): no PPA (all packages are in noble), LTO off,
     # Rust via dtolnay/rust-toolchain, mach bootstrap directly.
     runs-on: ubuntu-24.04
@@ -44,6 +48,7 @@ jobs:
       MOZ_MAKE_FLAGS: "-j4"
       ZEN_RELEASE: "1"
       DEBIAN_FRONTEND: noninteractive
+      PHOENIX_LOG_DIR: ${{ runner.temp }}/phoenix-logs
     steps:
       - name: Report build start (issue)
         id: step_report_build_start_issue
@@ -135,20 +140,24 @@ jobs:
       - name: Install dependencies
         id: step_install_dependencies
         run: |
-          echo 'APT::Get::Assume-Yes "true";' | sudo tee /etc/apt/apt.conf.d/90phoenix-assume-yes
-          npm ci
-          sudo apt-get -o Acquire::Retries=3 update
-          sudo apt-get -o Acquire::Retries=3 install -y \
-            python3 python3-pip python3-requests python3-toml \
-            autoconf autoconf2.13 automake bison build-essential \
-            cabextract curl cmake flex gawk gcc-multilib git gnupg jq \
-            libbz2-dev libexpat1-dev libffi-dev libncursesw5-dev \
-            libsqlite3-dev libssl-dev libtool libucl-dev libxml2-dev \
-            msitools ninja-build p7zip-full pkg-config procps scons \
-            subversion tar unzip uuid uuid-dev wget zip zlib1g-dev zstd \
-            aria2 dos2unix yasm nasm libgtk-3-dev libasound2-dev \
-            libcurl4-openssl-dev libdbus-1-dev libdbus-glib-1-dev \
-            libdrm-dev libpulse-dev libx11-xcb-dev libxt-dev xvfb lld llvm
+          mkdir -p "$PHOENIX_LOG_DIR"
+          set -o pipefail
+          {
+            echo 'APT::Get::Assume-Yes "true";' | sudo tee /etc/apt/apt.conf.d/90phoenix-assume-yes
+            npm ci
+            sudo apt-get -o Acquire::Retries=3 update
+            sudo apt-get -o Acquire::Retries=3 install -y \
+              python3 python3-pip python3-requests python3-toml \
+              autoconf autoconf2.13 automake bison build-essential \
+              cabextract curl cmake flex gawk gcc-multilib git gnupg jq \
+              libbz2-dev libexpat1-dev libffi-dev libncursesw5-dev \
+              libsqlite3-dev libssl-dev libtool libucl-dev libxml2-dev \
+              msitools ninja-build p7zip-full pkg-config procps scons \
+              subversion tar unzip uuid uuid-dev wget zip zlib1g-dev zstd \
+              aria2 dos2unix yasm nasm libgtk-3-dev libasound2-dev \
+              libcurl4-openssl-dev libdbus-1-dev libdbus-glib-1-dev \
+              libdrm-dev libpulse-dev libx11-xcb-dev libxt-dev xvfb lld llvm
+          } 2>&1 | tee "$PHOENIX_LOG_DIR/install-dependencies.log"
 
       - name: Load Surfer CI setup
         id: step_load_surfer_ci_setup
@@ -156,7 +165,13 @@ jobs:
 
       - name: Download Firefox engine
         id: step_download_firefox_engine
-        run: npm run download
+        run: |
+          mkdir -p "$PHOENIX_LOG_DIR"
+          set -o pipefail
+          {
+            set -x
+            npm run download
+          } 2>&1 | tee "$PHOENIX_LOG_DIR/download-engine.log"
 
       - name: Cache win-cross toolchain
         id: cache-win-cross
@@ -169,13 +184,17 @@ jobs:
         id: step_setup_windows_cross_toolchain
         if: steps.cache-win-cross.outputs.cache-hit != 'true'
         run: |
-          set -x
-          mkdir -p ~/win-cross
-          cd engine/
-          aria2c "https://firefox-ci-tc.services.mozilla.com/api/index/v1/task/gecko.cache.level-3.toolchains.v3.linux64-wine.latest/artifacts/public/build/wine.tar.zst" -o wine.tar.zst
-          tar --zstd -xf wine.tar.zst -C ~/win-cross
-          rm wine.tar.zst
-          ./mach python --virtualenv build taskcluster/scripts/misc/get_vs.py build/vs/vs2026.yaml ~/win-cross/vs2026
+          mkdir -p "$PHOENIX_LOG_DIR"
+          set -o pipefail
+          {
+            set -x
+            mkdir -p ~/win-cross
+            cd engine/
+            aria2c "https://firefox-ci-tc.services.mozilla.com/api/index/v1/task/gecko.cache.level-3.toolchains.v3.linux64-wine.latest/artifacts/public/build/wine.tar.zst" -o wine.tar.zst
+            tar --zstd -xf wine.tar.zst -C ~/win-cross
+            rm wine.tar.zst
+            ./mach python --virtualenv build taskcluster/scripts/misc/get_vs.py build/vs/vs2026.yaml ~/win-cross/vs2026
+          } 2>&1 | tee "$PHOENIX_LOG_DIR/setup-win-cross.log"
 
       # Rust before Import (npm run import runs cargo for ffprefs),
       # via dtolnay/rust-toolchain like Zen Browser Lite, pinned to
@@ -201,19 +220,57 @@ jobs:
 
       - name: Import Phoenix patches and prefs
         id: step_import_phoenix_patches_and_prefs
-        run: npm run import -- --verbose
+        run: |
+          mkdir -p "$PHOENIX_LOG_DIR"
+          set -o pipefail
+          {
+            set -x
+            npm run import -- --verbose
+          } 2>&1 | tee "$PHOENIX_LOG_DIR/import.log"
+
+      # Build #6 broke in Bootstrap with no visible log; local
+      # reproduction showed bootstrap fails early when rustc is not
+      # on PATH. Verify explicitly (and persist ~/.cargo/bin via
+      # GITHUB_PATH) so a PATH problem fails here, loudly, instead
+      # of inside mach. dos2unix the mozconfigs like Zen Lite:
+      # CRLF line endings from the manual workflow paste / upload
+      # path must not reach mach.
+      - name: Verify Rust on PATH and normalize mozconfigs
+        id: step_verify_rust_on_path
+        run: |
+          mkdir -p "$PHOENIX_LOG_DIR"
+          set -o pipefail
+          {
+            set -x
+            if [ -d "$HOME/.cargo/bin" ]; then echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"; export PATH="$HOME/.cargo/bin:$PATH"; fi
+            echo "PATH=$PATH"
+            command -v rustc
+            command -v cargo
+            command -v rustup
+            rustc --version
+            cargo --version
+            rustup target list --installed
+            rustup target list --installed | grep -x "x86_64-pc-windows-msvc"
+            dos2unix configs/windows/mozconfig configs/common/mozconfig
+          } 2>&1 | tee "$PHOENIX_LOG_DIR/verify-rust.log"
 
       - name: Bootstrap
         id: step_bootstrap
         run: |
-          set -x
-          chmod -R +x ~/win-cross/vs2026 || true
-          cd engine
-          python3 ./mach --no-interactive bootstrap --application-choice=browser --no-system-changes
-          cd ..
-          LIBDIR=$(echo ~/.mozbuild/clang/lib/clang/*/lib/windows)
-          if [ ! -d "$LIBDIR" ]; then echo "clang windows lib dir not found: $LIBDIR"; ls -la ~/.mozbuild/clang/lib/clang/ || true; exit 1; fi
-          echo "export LIB=\"$LIBDIR\"" >> configs/common/mozconfig
+          mkdir -p "$PHOENIX_LOG_DIR"
+          set -o pipefail
+          {
+            set -x
+            export PATH="$HOME/.cargo/bin:$PATH"
+            rustc --version
+            chmod -R +x ~/win-cross/vs2026 || true
+            cd engine
+            python3 ./mach --no-interactive bootstrap --application-choice=browser --no-system-changes
+            cd ..
+            LIBDIR=$(echo ~/.mozbuild/clang/lib/clang/*/lib/windows)
+            if [ ! -d "$LIBDIR" ]; then echo "clang windows lib dir not found: $LIBDIR"; ls -la ~/.mozbuild/clang/lib/clang/ || true; exit 1; fi
+            echo "export LIB=\"$LIBDIR\"" >> configs/common/mozconfig
+          } 2>&1 | tee "$PHOENIX_LOG_DIR/bootstrap.log"
 
       # The windows crate is fetched directly from static.crates.io
       # instead of compiling the old cargo-download 0.1.2 helper
@@ -226,14 +283,18 @@ jobs:
       - name: Download windows crate for MOZ_WINDOWS_RS_DIR
         id: step_download_windows_crate
         run: |
-          set -x
-          WINDOWS_RS_VERSION=$(cat build/windows/.windows-rs-version)
-          test -n "$WINDOWS_RS_VERSION"
-          curl -fsSL --retry 3 "https://static.crates.io/crates/windows/windows-$WINDOWS_RS_VERSION.crate" | tar xz -C engine/
-          test -f "engine/windows-$WINDOWS_RS_VERSION/Cargo.toml"
-          echo "" >> configs/common/mozconfig
-          echo "export MOZ_WINDOWS_RS_DIR=$(pwd)/engine/windows-$WINDOWS_RS_VERSION" >> configs/common/mozconfig
-          tail -3 configs/common/mozconfig
+          mkdir -p "$PHOENIX_LOG_DIR"
+          set -o pipefail
+          {
+            set -x
+            WINDOWS_RS_VERSION=$(cat build/windows/.windows-rs-version)
+            test -n "$WINDOWS_RS_VERSION"
+            curl -fsSL --retry 3 "https://static.crates.io/crates/windows/windows-$WINDOWS_RS_VERSION.crate" | tar xz -C engine/
+            test -f "engine/windows-$WINDOWS_RS_VERSION/Cargo.toml"
+            echo "" >> configs/common/mozconfig
+            echo "export MOZ_WINDOWS_RS_DIR=$(pwd)/engine/windows-$WINDOWS_RS_VERSION" >> configs/common/mozconfig
+            tail -3 configs/common/mozconfig
+          } 2>&1 | tee "$PHOENIX_LOG_DIR/windows-crate.log"
 
       # Shallow-fetch only the pinned firefox-l10n commit instead of
       # the script's full clone (~1.6GB, ~34 min locally): patch the
@@ -242,8 +303,11 @@ jobs:
       - name: Build language packs
         id: step_build_language_packs
         run: |
-          set -x
-          python3 - <<'PYEOF'
+          mkdir -p "$PHOENIX_LOG_DIR"
+          set -o pipefail
+          {
+            set -x
+            python3 - <<'PYEOF'
           import pathlib
           p = pathlib.Path("scripts/download-language-packs.sh")
           s = p.read_text()
@@ -256,41 +320,50 @@ jobs:
           assert old in s
           p.write_text(s.replace(old, new, 1))
           PYEOF
-          grep -n "fetch --depth 1" scripts/download-language-packs.sh
-          sh scripts/download-language-packs.sh
+            grep -n "fetch --depth 1" scripts/download-language-packs.sh
+            sh scripts/download-language-packs.sh
+          } 2>&1 | tee "$PHOENIX_LOG_DIR/language-packs.log"
 
       - name: Build Phoenix
         id: step_build_phoenix
         run: |
-          set -x
-          dos2unix configs/windows/mozconfig
-          grep -n "MOZ_WINDOWS_RS_DIR" configs/common/mozconfig
-          grep -n "export LIB=" configs/common/mozconfig
-          grep -n "ZEN_DISABLE_LTO" configs/common/mozconfig || true
-          echo "ZEN_DISABLE_LTO=$ZEN_DISABLE_LTO"
-          bash ./scripts/mar_sign.sh -i
-          ulimit -n 4096
-          npm run build
+          mkdir -p "$PHOENIX_LOG_DIR"
+          set -o pipefail
+          {
+            set -x
+            dos2unix configs/windows/mozconfig configs/common/mozconfig
+            grep -n "MOZ_WINDOWS_RS_DIR" configs/common/mozconfig
+            grep -n "export LIB=" configs/common/mozconfig
+            grep -n "ZEN_DISABLE_LTO" configs/common/mozconfig || true
+            echo "ZEN_DISABLE_LTO=$ZEN_DISABLE_LTO"
+            bash ./scripts/mar_sign.sh -i
+            ulimit -n 4096
+            npm run build
+          } 2>&1 | tee "$PHOENIX_LOG_DIR/build.log"
 
       - name: Package installer and portable zip
         id: step_package_installer_and_portable_zip
         run: |
-          set -x
-          npm run package
-          ls -la ./dist || echo "no ./dist directory"
-          mkdir -p out
-          # surfer package copies mach outputs to ./dist as-is and
-          # renames the installer to <binaryName>.installer.exe; the
-          # portable zip keeps Mozilla's name
-          # <binaryName>-<displayVersion>.en-US.win64.zip
-          # (phoenix-0.1.en-US.win64.zip), as upstream Zen expects.
-          INSTALLER="./dist/phoenix.installer.exe"
-          if [ ! -f "$INSTALLER" ]; then INSTALLER=$(find ./dist -maxdepth 3 -name "*.installer.exe" 2>/dev/null | head -1); fi
-          if [ -n "$INSTALLER" ] && [ -f "$INSTALLER" ]; then cp "$INSTALLER" out/Phoenix-Setup.exe; else echo "No installer.exe produced"; find ./dist -maxdepth 2 -type f; exit 1; fi
-          PORTABLE="./dist/phoenix-$(npm run --silent surfer -- get version | xargs).en-US.win64.zip"
-          if [ ! -f "$PORTABLE" ]; then echo "No portable zip produced: $PORTABLE"; ls -la ./dist; exit 1; fi
-          cp "$PORTABLE" out/Phoenix-portable-win64.zip
-          ls -la out
+          mkdir -p "$PHOENIX_LOG_DIR"
+          set -o pipefail
+          {
+            set -x
+            npm run package
+            ls -la ./dist || echo "no ./dist directory"
+            mkdir -p out
+            # surfer package copies mach outputs to ./dist as-is and
+            # renames the installer to <binaryName>.installer.exe; the
+            # portable zip keeps Mozilla's name
+            # <binaryName>-<displayVersion>.en-US.win64.zip
+            # (phoenix-0.1.en-US.win64.zip), as upstream Zen expects.
+            INSTALLER="./dist/phoenix.installer.exe"
+            if [ ! -f "$INSTALLER" ]; then INSTALLER=$(find ./dist -maxdepth 3 -name "*.installer.exe" 2>/dev/null | head -1); fi
+            if [ -n "$INSTALLER" ] && [ -f "$INSTALLER" ]; then cp "$INSTALLER" out/Phoenix-Setup.exe; else echo "No installer.exe produced"; find ./dist -maxdepth 2 -type f; exit 1; fi
+            PORTABLE="./dist/phoenix-$(npm run --silent surfer -- get version | xargs).en-US.win64.zip"
+            if [ ! -f "$PORTABLE" ]; then echo "No portable zip produced: $PORTABLE"; ls -la ./dist; exit 1; fi
+            cp "$PORTABLE" out/Phoenix-portable-win64.zip
+            ls -la out
+          } 2>&1 | tee "$PHOENIX_LOG_DIR/package.log"
 
       - name: Upload Phoenix Windows build
         id: step_upload_phoenix_windows_build
@@ -334,12 +407,38 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -x
+          BODY="$RUNNER_TEMP/phoenix-finish-issue.md"
+          {
+            echo "Build run #${{ github.run_number }} finished with status: ${{ job.status }}"
+            echo ""
+            echo "Run: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+            echo ""
+            echo "Step outcomes (failure = the step that broke):"
+            echo '```json'
+            cat <<'STEPS_JSON'
+          ${{ toJSON(steps) }}
+          STEPS_JSON
+            echo '```'
+            echo ""
+            echo "Log tails (last 60 lines / 4KB per sensitive step):"
+            if [ -d "$PHOENIX_LOG_DIR" ]; then
+              for log in "$PHOENIX_LOG_DIR"/*.log; do
+                [ -f "$log" ] || continue
+                echo ""
+                echo "<details><summary>$(basename "$log")</summary>"
+                echo ""
+                echo '```text'
+                tail -n 60 "$log" | tail -c 4000 | sed -E 's/gh[pousr]_[A-Za-z0-9_]+/[REDACTED]/g; s/(ACTIONS_RUNTIME_TOKEN|GH_TOKEN)=[^[:space:]]+/\1=[REDACTED]/g' | tr '`' "'" 
+                echo '```'
+                echo "</details>"
+              done
+            else
+              echo "(no step logs captured)"
+            fi
+          } > "$BODY"
+          wc -c "$BODY"
           gh issue create \
             --repo "${{ github.repository }}" \
             --title "Phoenix Windows build #${{ github.run_number }} finished: ${{ job.status }}" \
-            --body "Build run #${{ github.run_number }} finished with status: ${{ job.status }}
-
-          Run: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
-
-          Step outcomes (failure = the step that broke):
-          ${{ toJSON(steps) }}"
+            --body-file "$BODY"
