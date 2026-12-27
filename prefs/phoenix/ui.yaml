@@ -1,0 +1,18 @@
+# Phoenix v0.3: classic Firefox layout, simple start page, dark.
+- name: browser.startup.homepage
+  value: "about:home"
+
+- name: browser.newtabpage.enabled
+  value: true
+
+- name: browser.newtabpage.activity-stream.showSearch
+  value: true
+
+- name: browser.newtabpage.activity-stream.topSitesRows
+  value: 2
+
+- name: layout.css.prefers-color-scheme.content-override
+  value: 0
+
+- name: browser.theme.content-theme
+  value: 0

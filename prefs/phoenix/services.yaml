@@ -16,7 +16,7 @@
   value: false
 
 - name: browser.newtabpage.activity-stream.feeds.topsites
-  value: false
+  value: true
 
 - name: browser.shopping.experience2023.enabled
   value: false

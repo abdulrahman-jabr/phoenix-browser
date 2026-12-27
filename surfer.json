@@ -27,7 +27,7 @@
       "brandShortName": "Phoenix",
       "brandFullName": "Phoenix Browser",
       "release": {
-        "displayVersion": "0.2",
+        "displayVersion": "0.3",
         "github": {
           "repo": "phoenix-browser/phoenix"
         },
