@@ -21,7 +21,7 @@
   value: "@IS_TWILIGHT@"
 
 - name: zen.theme.acrylic-urlbar
-  value: true
+  value: false
   cpptype: bool
   mirror: once
   type: static

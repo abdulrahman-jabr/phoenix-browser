@@ -42,3 +42,10 @@
 
 - name: zen.updates.show-update-notification
   value: false
+
+# v0.2: light new-tab page, no feeds or wallpaper work.
+- name: browser.newtabpage.activity-stream.feeds.section.topstories
+  value: false
+
+- name: browser.newtabpage.activity-stream.showWeather
+  value: false

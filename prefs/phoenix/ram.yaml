@@ -20,7 +20,7 @@
   value: 2048
 
 - name: browser.low_commit_space_threshold_percent
-  value: 20
+  value: 100
 
 - name: browser.tabs.fadeOutUnloadedTabs
   value: true
@@ -35,7 +35,7 @@
   value: 1
 
 - name: dom.ipc.processPrelaunch.fission.number
-  value: 1
+  value: 0
 
 # Lazy session restore: tabs load only when selected.
 - name: browser.sessionstore.restore_on_demand
@@ -71,13 +71,13 @@
 
 # Cap in-memory caches (values in KB).
 - name: browser.cache.memory.capacity
-  value: 65536
+  value: 32768
 
 - name: browser.cache.memory.max_entry_size
   value: 4096
 
 - name: media.cache_size
-  value: 65536
+  value: 32768
 
 - name: media.memory_cache_max_size
   value: 32768
@@ -90,3 +90,10 @@
 # the shield icon if a site breaks.
 - name: browser.contentblocking.category
   value: "strict"
+
+# v0.2: combined media memory cap and no back/forward cache viewers.
+- name: media.memory_caches_combined_limit_kb
+  value: 65536
+
+- name: browser.sessionhistory.max_total_viewers
+  value: 0

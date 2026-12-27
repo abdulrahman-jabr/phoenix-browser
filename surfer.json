@@ -12,7 +12,14 @@
   "buildOptions": {
     "generateBranding": true
   },
-  "addons": {},
+  "addons": {
+    "ublock-origin": {
+      "id": "uBlock0@raymondhill.net",
+      "platform": "amo",
+      "amoId": "ublock-origin",
+      "version": "1.78.2"
+    }
+  },
   "brands": {
     "release": {
       "backgroundColor": "#FFFFFF",
@@ -20,7 +27,7 @@
       "brandShortName": "Phoenix",
       "brandFullName": "Phoenix Browser",
       "release": {
-        "displayVersion": "0.1",
+        "displayVersion": "0.2",
         "github": {
           "repo": "phoenix-browser/phoenix"
         },
